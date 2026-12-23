@@ -27,7 +27,7 @@ export const AISystemSchema = z.object({
   lawEnforcementUse: z.boolean().default(false),
   criticalInfrastructureUse: z.boolean().default(false),
   documentation: z.array(z.string()).default([]),
-  evidence: z.record(z.string()).default({}),
+  evidence: z.record(z.string(), z.string()).default({}),
   createdAt: z.string().datetime().optional(),
   updatedAt: z.string().datetime().optional()
 });

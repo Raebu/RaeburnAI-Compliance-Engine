@@ -118,7 +118,7 @@ describe('release inventory API', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json().error).toContain('Array must contain at least 1 element');
+    expect(response.json().error).toContain('expected array to have >=1 items');
   });
 });
 
