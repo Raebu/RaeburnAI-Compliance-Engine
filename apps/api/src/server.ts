@@ -17,6 +17,7 @@ import {
   FileInventoryEvidenceStore,
   type InventoryEvidenceStore
 } from './inventory-evidence.js';
+import { explain } from './explain.js';
 
 const port = Number(process.env.PORT ?? 4000);
 const host = process.env.HOST ?? '0.0.0.0';
@@ -124,6 +125,13 @@ export function buildServer(options: BuildServerOptions = {}) {
     requireTenant(request.headers.authorization);
     const result = assessSystem(request.body);
     return { result, roadmap: buildRemediationRoadmap(result) };
+  });
+
+  app.post('/v1/assessments/explain', async request => {
+    requireTenant(request.headers.authorization);
+    const result = assessSystem(request.body);
+    const roadmap = buildRemediationRoadmap(result);
+    return { result, roadmap, explanation: await explain(result, roadmap) };
   });
 
   app.post('/v1/inventory/release-snapshot', async request => {
