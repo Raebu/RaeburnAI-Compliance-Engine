@@ -19,13 +19,15 @@ RUN pnpm build \
     && pnpm --filter @raeburnai/compliance-api deploy --prod /prod/api
 
 FROM ${NODE_IMAGE} AS runtime
+# Bump the date to rebuild this layer with current OS security fixes (a cached layer stays stale).
+ARG OS_PATCH_DATE=2026-12-24
+RUN echo "OS patches as of $OS_PATCH_DATE" && apk upgrade --no-cache
 WORKDIR /app
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=4000
 
-RUN apk upgrade --no-cache \
-    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
     && rm -f \
         /usr/local/bin/npm /usr/local/bin/npx \
         /usr/local/bin/corepack /usr/local/bin/pnpm /usr/local/bin/pnpx \
