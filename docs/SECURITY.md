@@ -23,3 +23,7 @@ Compliance evidence may contain confidential, personal or commercially sensitive
 ## Responsible disclosure
 
 Please report security issues privately to the maintainers. Do not open public issues for exploitable vulnerabilities.
+
+## Multi-tenant mode
+
+Set `COMPLIANCE_TENANT_TOKENS_JSON` to `{"<token>":"<tenant-id>"}` (tokens of 24+ characters). Every `/v1` write and evidence route then requires a tenant token, and each tenant reads only its own evidence under `tenants/<tenant-id>/`. `INVENTORY_REGISTRY_TOKEN` is not accepted in this mode, and existing single-tenant evidence is not moved.

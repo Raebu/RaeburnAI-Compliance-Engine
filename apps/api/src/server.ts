@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import path from 'node:path';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -26,6 +27,14 @@ export interface BuildServerOptions {
   evidenceDirectory?: string;
   inventoryMaxAgeSeconds?: number;
   now?: () => Date;
+  /** Bearer token to tenant id. When set, every /v1 write and evidence route is tenant-scoped. */
+  tenantTokens?: Record<string, string>;
+}
+
+function parseTenantTokens(raw: string | undefined): Record<string, string> | undefined {
+  if (!raw?.trim()) return undefined;
+  const parsed: unknown = JSON.parse(raw);
+  return z.record(z.string(), z.string()).parse(parsed);
 }
 
 function httpError(statusCode: number, message: string): Error & { statusCode: number } {
@@ -52,27 +61,51 @@ function secureBearerMatches(header: string | undefined, expectedToken: string):
 export function buildServer(options: BuildServerOptions = {}) {
   const app = Fastify({ logger: true });
   const now = options.now ?? (() => new Date());
+  const evidenceDirectory =
+    options.evidenceDirectory ??
+    process.env.COMPLIANCE_EVIDENCE_DIR ??
+    './data/compliance-evidence';
   const evidenceStore =
-    options.inventoryEvidenceStore ??
-    new FileInventoryEvidenceStore(
-      options.evidenceDirectory ??
-        process.env.COMPLIANCE_EVIDENCE_DIR ??
-        './data/compliance-evidence',
-      now
+    options.inventoryEvidenceStore ?? new FileInventoryEvidenceStore(evidenceDirectory, now);
+  const tenantTokens =
+    options.tenantTokens ?? parseTenantTokens(process.env.COMPLIANCE_TENANT_TOKENS_JSON);
+  const tenantStores = new Map<string, InventoryEvidenceStore>();
+  for (const [token, tenant] of Object.entries(tenantTokens ?? {})) {
+    // The tenant id becomes a directory name, so it is restricted before any path is built.
+    if (token.length < 24 || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(tenant)) {
+      throw new Error('compliance_tenant_configuration_invalid');
+    }
+    tenantStores.set(
+      tenant,
+      new FileInventoryEvidenceStore(path.join(evidenceDirectory, 'tenants', tenant), now)
     );
+  }
   const registryToken = options.inventoryRegistryToken ?? process.env.INVENTORY_REGISTRY_TOKEN;
   const configuredMaxAge = options.inventoryMaxAgeSeconds ??
     Number(process.env.INVENTORY_MAX_AGE_SECONDS ?? 86400);
   const inventoryMaxAgeSeconds =
     Number.isFinite(configuredMaxAge) && configuredMaxAge > 0 ? configuredMaxAge : 86400;
 
-  function requireInventoryEvidenceAccess(authorization: string | undefined): void {
+  function tenantFor(authorization: string | undefined): string {
+    for (const [token, tenant] of Object.entries(tenantTokens ?? {})) {
+      if (secureBearerMatches(authorization, token)) return tenant;
+    }
+    throw httpError(401, 'tenant_auth_failed');
+  }
+
+  function requireTenant(authorization: string | undefined): void {
+    if (tenantTokens) tenantFor(authorization);
+  }
+
+  function evidenceStoreFor(authorization: string | undefined): InventoryEvidenceStore {
+    if (tenantTokens) return tenantStores.get(tenantFor(authorization))!;
     if (!registryToken) {
       throw httpError(503, 'inventory_registry_auth_unconfigured');
     }
     if (!secureBearerMatches(authorization, registryToken)) {
       throw httpError(401, 'inventory_registry_auth_failed');
     }
+    return evidenceStore;
   }
 
   app.register(helmet);
@@ -88,36 +121,38 @@ export function buildServer(options: BuildServerOptions = {}) {
   app.get('/v1/rules', async () => ({ rules }));
 
   app.post('/v1/assessments/run', async request => {
+    requireTenant(request.headers.authorization);
     const result = assessSystem(request.body);
     return { result, roadmap: buildRemediationRoadmap(result) };
   });
 
   app.post('/v1/inventory/release-snapshot', async request => {
+    requireTenant(request.headers.authorization);
     return { snapshot: buildReleaseInventorySnapshot(request.body) };
   });
 
   app.post('/v1/inventory/evidence', async (request, reply) => {
-    requireInventoryEvidenceAccess(request.headers.authorization);
-    const result = await evidenceStore.put(request.body);
+    const store = evidenceStoreFor(request.headers.authorization);
+    const result = await store.put(request.body);
     return reply.status(result.created ? 201 : 200).send(result);
   });
 
   app.get('/v1/inventory/evidence', async request => {
-    requireInventoryEvidenceAccess(request.headers.authorization);
-    return { evidence: await evidenceStore.list() };
+    const store = evidenceStoreFor(request.headers.authorization);
+    return { evidence: await store.list() };
   });
 
   app.get('/v1/inventory/evidence/:releaseId', async request => {
-    requireInventoryEvidenceAccess(request.headers.authorization);
+    const store = evidenceStoreFor(request.headers.authorization);
     const { releaseId } = z.object({ releaseId: z.string().min(1) }).parse(request.params);
-    const evidence = await evidenceStore.get(releaseId);
+    const evidence = await store.get(releaseId);
     if (!evidence) throw httpError(404, 'inventory_evidence_not_found');
     return { evidence };
   });
 
   app.get('/v1/inventory/exceptions', async request => {
-    requireInventoryEvidenceAccess(request.headers.authorization);
-    const evidence = await evidenceStore.list();
+    const store = evidenceStoreFor(request.headers.authorization);
+    const evidence = await store.list();
     return {
       maxAgeSeconds: inventoryMaxAgeSeconds,
       exceptions: buildInventoryEvidenceExceptions(evidence, now(), inventoryMaxAgeSeconds)
@@ -125,6 +160,7 @@ export function buildServer(options: BuildServerOptions = {}) {
   });
 
   app.post('/v1/governance/release-applicability', async request => {
+    requireTenant(request.headers.authorization);
     return { snapshot: buildReleaseGovernanceApplicabilitySnapshot(request.body) };
   });
 
