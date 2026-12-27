@@ -35,6 +35,9 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack 
 
 COPY --from=build --chown=node:node /prod/api/ ./
 
+# A new named volume inherits this ownership, so the service can write its evidence.
+RUN mkdir -p /data && chown node:node /data
+
 USER node
 EXPOSE 4000
 CMD ["node", "dist/server.js"]
